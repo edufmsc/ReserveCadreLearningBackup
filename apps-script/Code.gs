@@ -2148,8 +2148,19 @@ function upsertByKey_(sheetName, keyHeader, keyValue, data) {
   }
   const next = existing ? Object.assign({}, existing, data) : Object.assign({ _row: rowNumber }, data);
   const values = table.headers.map(h => next[h] === undefined ? '' : next[h]);
-  try { sheet_(sheetName).getRange(rowNumber, 1, 1, values.length).setValues([values]); }
-  finally { if (lock) lock.releaseLock(); }
+  try {
+    const targetSheet = sheet_(sheetName);
+    // 2026-12-07: material submission employee IDs are identifiers, not numbers.
+    // Set the format BEFORE writing, including updates and future newly inserted rows.
+    if (sheetName === MATERIAL_SUBMISSION_SHEET_) {
+      const employeeCol = table.headers.indexOf('工號');
+      if (employeeCol < 0) throw apiError_('MATERIAL_HEADER_MISMATCH', '教材作業回傳缺少工號欄。');
+      next['工號'] = clean_(next['工號']);
+      values[employeeCol] = next['工號'];
+      targetSheet.getRange(rowNumber, employeeCol + 1).setNumberFormat('@');
+    }
+    targetSheet.getRange(rowNumber, 1, 1, values.length).setValues([values]);
+  } finally { if (lock) lock.releaseLock(); }
   next._row = rowNumber;
   if (existing) {
     const idx = table.rows.indexOf(existing);
@@ -2723,12 +2734,18 @@ function installPerMaterialSubmissionV1() {
   if (!sheet) { sheet=db.insertSheet(MATERIAL_SUBMISSION_SHEET_); sheet.getRange(1,1,1,MATERIAL_SUBMISSION_HEADERS_.length).setValues([MATERIAL_SUBMISSION_HEADERS_]); sheet.setFrozenRows(1); }
   const existing=sheet.getRange(1,1,1,MATERIAL_SUBMISSION_HEADERS_.length).getDisplayValues()[0];
   if (JSON.stringify(existing)!==JSON.stringify(MATERIAL_SUBMISSION_HEADERS_)) throw apiError_('MATERIAL_HEADER_MISMATCH','教材作業回傳欄位不符，請先檢查資料。');
+  // Do not guess or rewrite historical employee identifiers here.
+  // Future entries must retain the exact authenticated employee ID, including leading zeroes.
+  sheet.getRange(2, existing.indexOf('工號') + 1, Math.max(1, sheet.getMaxRows() - 1), 1).setNumberFormat('@');
+  invalidateTable_(MATERIAL_SUBMISSION_SHEET_);
   invalidateTable_(APP.SHEETS.LESSONS);
-  return {ready:true, lessonColumn:'作業回傳單位', sheet:MATERIAL_SUBMISSION_SHEET_};
+  return {ready:true, lessonColumn:'作業回傳單位', sheet:MATERIAL_SUBMISSION_SHEET_, employeeIdFormat:'TEXT'};
 }
 function materialRows_() { return rows_(MATERIAL_SUBMISSION_SHEET_); }
 function materialHistory_(employeeId,lessonId,contentId) {
-  return materialRows_().filter(r=>clean_(r['工號'])===clean_(employeeId)&&clean_(r['子課程ID'])===clean_(lessonId)&&clean_(r['教材ID'])===clean_(contentId)).sort((a,b)=>number_(a['版本'])-number_(b['版本']));
+  // Some older records contain duplicate V1 drafts. Preserve every original row and attachment;
+  // pick the latest appended row deterministically if two versions share the same number.
+  return materialRows_().filter(r=>clean_(r['工號'])===clean_(employeeId)&&clean_(r['子課程ID'])===clean_(lessonId)&&clean_(r['教材ID'])===clean_(contentId)).sort((a,b)=>number_(a['版本'])-number_(b['版本'])||number_(a._row)-number_(b._row));
 }
 function materialLatest_(employeeId,lessonId,contentId) {
   const history=materialHistory_(employeeId,lessonId,contentId);
@@ -2814,7 +2831,12 @@ function submitMaterialSubmission_(session,payload) {
   const lesson=assignedLesson_(session.employeeId,payload.lessonId);
   const contentId=validateSubmissionContentId_(lesson,payload.contentId,false);
   const row=materialLatest_(session.employeeId,lesson['子課程ID'],contentId);
-  if(!row||clean_(row['狀態'])!=='未送審'||!parseSubmissionFiles_(row['檔案JSON']).length)throw apiError_('SUBMISSION_EMPTY','請先上傳本教材作業。');
+  if(!row)throw apiError_('SUBMISSION_EMPTY','找不到本教材的作業紀錄，請重新整理課程確認附件。');
+  const status=clean_(row['狀態']);
+  // Repeated submit requests must not create another version or overwrite a reviewed row.
+  if(status==='待審核'||status==='已通過')return getMaterialSubmissions_(session,{lessonId:lesson['子課程ID']});
+  if(status!=='未送審')throw apiError_('SUBMISSION_LOCKED','本教材目前無法送審，請重新整理確認狀態。');
+  if(!parseSubmissionFiles_(row['檔案JSON']).length)throw apiError_('SUBMISSION_EMPTY','請先上傳本教材作業。');
   const now=now_();upsertByKey_(MATERIAL_SUBMISSION_SHEET_,'回傳ID',clean_(row['回傳ID']),{'狀態':'待審核','送出時間':now,'更新時間':now});
   return getMaterialSubmissions_(session,{lessonId:lesson['子課程ID']});
 }
