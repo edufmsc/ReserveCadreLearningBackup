@@ -3,7 +3,7 @@
 
   const $ = id => document.getElementById(id);
   const VERSION = 'V1.0';
-  const EXPECTED_BACKEND_BUILD = 'PDF-OJT-MATERIAL-V2-20261030';
+  const EXPECTED_BACKEND_BUILD = 'PDF-OJT-MATERIAL-TRACKING-V3-20261207';
   const SESSION_KEY = 'reserve_learning_v11_session';
   const LEGACY_SESSION_KEYS = ['reserve_cadre_stage4_2_session', 'learning_backup_v1_session'];
   const SYNC_INTERVAL_MS = 120000;
@@ -2149,7 +2149,7 @@
   async function ensureAdminTrackingDetail(employeeId, packageId) {
     const person = (state.adminOverview || []).find(x => clean(x.employeeId) === clean(employeeId));
     let pkg = (person?.packages || []).find(x => clean(x.id) === clean(packageId));
-    if (!state.features.splitReadV1 || Array.isArray(pkg?.lessons)) return { person, pkg };
+    if (!state.features.splitReadV1 || (!state.features.materialTrackingV2 && Array.isArray(pkg?.lessons))) return { person, pkg };
     const key = clean(employeeId) + '|' + clean(packageId);
     const inflight = state.adminTrackingDetailInflight.get(key);
     if (inflight) return inflight;
@@ -2171,6 +2171,13 @@
     const summary = pkg?.submissionSummary;
     if (!summary || !n(summary.total)) return '';
     const parts = [];
+    if (n(summary.materialTotal)) {
+      parts.push(`已上傳 ${n(summary.uploaded)}/${n(summary.total)}`, `已送審 ${n(summary.submitted)}/${n(summary.total)}`, `已通過 ${n(summary.passed)}/${n(summary.total)}`);
+      if (n(summary.pending)) parts.push(`待審核 ${n(summary.pending)}`);
+      if (n(summary.rejected)) parts.push(`退件 ${n(summary.rejected)}`);
+      if (n(summary.draft)) parts.push(`未送審 ${n(summary.draft)}`);
+      return '作業 ' + parts.join('｜');
+    }
     if (n(summary.rejected)) parts.push(`退件 ${n(summary.rejected)}`);
     if (n(summary.pending)) parts.push(`待審核 ${n(summary.pending)}`);
     if (n(summary.draft)) parts.push(`未送審 ${n(summary.draft)}`);
@@ -2183,6 +2190,11 @@
     const summary = pkg?.submissionSummary;
     if (!summary || !n(summary.total)) return '';
     let label = '', cls = 'tag--muted';
+    if (n(summary.materialTotal)) {
+      const total=n(summary.total),passed=n(summary.passed);
+      cls = n(summary.rejected) ? 'tag--danger' : passed === total ? 'tag--success' : n(summary.pending) || n(summary.draft) ? 'tag--warning' : 'tag--muted';
+      return `<span class="tag ${cls} tracking-submission-badge">作業通過 ${passed}/${total}</span>`;
+    }
     if (n(summary.rejected)) { label = `作業退件 ${n(summary.rejected)}`; cls = 'tag--danger'; }
     else if (n(summary.pending)) { label = `待審核 ${n(summary.pending)}`; cls = 'tag--warning'; }
     else if (n(summary.draft)) { label = `未送審 ${n(summary.draft)}`; cls = 'tag--warning'; }
@@ -2197,9 +2209,33 @@
     const status = clean(lesson?.submissionStatus) || '未上傳';
     const optional = mode === '選填';
     const cls = submissionStatusClass(status);
+    if (lesson.materialSummary) return `<span class="tag ${cls}">${optional ? '選填作業' : '作業'}：已通過 ${n(lesson.materialSummary.passed)}/${n(lesson.materialSummary.total)}</span>`;
     return `<span class="tag ${cls}">${optional ? '選填作業' : '作業'}：${escapeHtml(status)}</span>`;
   }
 
+  function trackingMaterialCountHtml(summary) {
+    if (!summary) return '';
+    const total=n(summary.total);
+    return '<div class="tracking-material-counts">' +
+      [['已上傳',summary.uploaded],['已送審',summary.submitted],['已通過',summary.passed]].map(([label,value])=>'<span>'+label+' <strong>'+n(value)+' / '+total+'</strong></span>').join('') +
+      '</div><div class="tracking-material-breakdown">未上傳 '+n(summary.missing)+'｜未送審 '+n(summary.draft)+'｜待審核 '+n(summary.pending)+'｜退件 '+n(summary.rejected)+'</div>';
+  }
+  function trackingAttachmentLinksHtml(files) {
+    if (state.user?.roleKey !== 'admin' || !Array.isArray(files) || !files.length) return '';
+    return '<div class="tracking-material-files">' + files.filter(file => /^https:\/\/drive\.google\.com\/file\/d\//.test(clean(file.url))).map(file=>
+      '<a class="v1-file-link" href="'+escapeHtml(file.url)+'" target="_blank" rel="noopener noreferrer">'+escapeHtml(file.name)+' <small>'+formatBytes(file.size)+'</small></a>').join('') + '</div>';
+  }
+  function trackingLessonSubmissionDetailHtml(lesson) {
+    const items=lesson.materialSubmissions;
+    if(Array.isArray(items)){
+      return '<section class="tracking-material-panel">' + trackingMaterialCountHtml(lesson.materialSummary) +
+        items.map(item=>'<div class="tracking-material-row"><div class="tracking-material-title"><strong>'+escapeHtml(item.title)+'</strong><span class="tag '+submissionStatusClass(item.status)+'">'+escapeHtml(item.status)+'</span></div>'+
+          '<div class="tracking-material-meta">'+n(item.fileCount)+' 個附件'+(item.submittedAt?'｜送出 '+escapeHtml(item.submittedAt):'')+(item.historyCount?'｜另有 '+n(item.historyCount)+' 筆歷史紀錄':'')+'</div>'+
+          (item.rejectReason?'<p class="v1-reject-note">退件原因：'+escapeHtml(item.rejectReason)+'</p>':'')+trackingAttachmentLinksHtml(item.files)+'</div>').join('')+'</section>';
+    }
+    const detail=lesson.submissionDetail;
+    return detail?'<section class="tracking-material-panel"><div class="tracking-material-meta">整課作業｜'+n(detail.fileCount)+' 個附件'+(detail.submittedAt?'｜送出 '+escapeHtml(detail.submittedAt):'')+'</div>'+trackingAttachmentLinksHtml(detail.files)+'</section>':'';
+  }
   function adminPackageDetailHtml(pkg) {
     if (!pkg) return '<div class="manage-empty">找不到課程細項</div>';
     const summary = packageSummary(pkg);
@@ -2222,7 +2258,7 @@
           </div>
         </div>
         <span class="admin-lesson-meta">${meta.length ? escapeHtml(meta.join('｜')) : '尚無學習紀錄'}</span>
-      </div>`;
+      </div>${trackingLessonSubmissionDetailHtml(lesson)}`;
     }).join('');
     return forcedMeta + ruleMeta + (lessons || `<div class="manage-empty">${summary.status === 'complete' ? '此課程已完成' : '此課程沒有子課程明細'}</div>`);
   }
@@ -2232,7 +2268,7 @@
     const body = row?.querySelector(':scope > .person-package__body');
     if (!body) return;
     if (!body.hidden) { body.hidden = true; button.classList.remove('is-open'); return; }
-    if (body.dataset.loaded !== '1') {
+    if (body.dataset.loaded !== '1' || state.features.materialTrackingV2) {
       body.innerHTML = '<div class="manage-empty">正在載入細項…</div>';
       body.hidden = false;
       try {
@@ -2294,7 +2330,7 @@
       button.classList.remove('is-open');
       return;
     }
-    if (body.dataset.loaded !== '1') {
+    if (body.dataset.loaded !== '1' || state.features.materialTrackingV2) {
       body.innerHTML = '<div class="manage-empty">正在載入細項…</div>';
       body.hidden = false;
       try {
@@ -3060,7 +3096,8 @@
   function renderAdminSubmissions() {
     const body = $('submissionAdminBody'); if (!body) return;
     const items = state.adminSubmissions.items || [];
-    const counts = { pending: items.filter(x => x.status === '待審核').length, rejected: items.filter(x => x.status === '已退件').length, approved: items.filter(x => x.status === '已通過').length };
+    const currentItems = items.filter(x => !x.materialSubmission || x.isCurrent !== false);
+    const counts = { pending: currentItems.filter(x => x.status === '待審核').length, rejected: currentItems.filter(x => x.status === '已退件').length, approved: currentItems.filter(x => x.status === '已通過').length };
     const areas = [...new Set(items.map(x => clean(x.area)).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
     if (state.adminSubmissionArea && !areas.includes(state.adminSubmissionArea)) state.adminSubmissionArea = '';
     const areaOptions = areas.map(area => `<option value="${escapeHtml(area)}" ${area === state.adminSubmissionArea ? 'selected' : ''}>${escapeHtml(area)}</option>`).join('');
@@ -3086,15 +3123,29 @@
     const host = $('submissionAdminList'); if (!host) return;
     const q = normalize(state.adminSubmissionSearch), filter = state.adminSubmissionStatus || '', area = state.adminSubmissionArea || '';
     const items = (state.adminSubmissions.items || []).filter(x => (!filter || x.status === filter) && (!area || clean(x.area) === area) && (!q || normalize(`${x.employeeId} ${x.name} ${x.area} ${x.store} ${x.courseTitle} ${x.lessonTitle} ${x.contentTitle||''}`).includes(q)));
-    host.innerHTML = items.length ? items.map(x => {
+    const renderItem = x => {
       const location = [clean(x.area), clean(x.store)].filter(Boolean).join('｜');
-      const reviewActions = x.status === '待審核'
+      const reviewActions = x.isCurrent === false ? '' : x.status === '待審核'
         ? `<div class="v1-review-actions"><button class="primary-button primary-button--fit" type="button" data-review-approve="${escapeHtml(x.id)}" data-review-from="待審核">通過</button><button class="secondary-button primary-button--fit" type="button" data-review-reject="${escapeHtml(x.id)}" data-review-from="待審核">退件</button></div>`
         : x.status === '已通過'
           ? `<div class="v1-review-actions"><button class="secondary-button primary-button--fit" type="button" data-review-reject="${escapeHtml(x.id)}" data-review-from="已通過">更正為退件</button></div>`
           : '';
       return `<article class="card v1-sub-admin-card"><div class="v1-sub-card-head"><div><strong>${escapeHtml(x.name || x.employeeId)}｜${escapeHtml(x.employeeId)}</strong><p class="package-meta">${escapeHtml(location || '未設定區域／店別')}｜${escapeHtml(x.courseTitle)} → ${escapeHtml(x.lessonTitle === '__PACKAGE_DIRECT__' ? '課程回傳' : x.lessonTitle)}${x.contentTitle ? ` → ${escapeHtml(x.contentTitle)}` : ''}}</p></div><span class="tag ${submissionStatusClass(x.status)}">${escapeHtml(x.status)}</span></div><div class="v1-sub-meta"><span>V${String(Math.max(1,n(x.version))).padStart(2,'0')}</span><span>送出：${escapeHtml(x.submittedAt || '—')}</span><span>審核：${escapeHtml(x.reviewedAt || '—')}</span></div>${x.rejectReason ? `<div class="v1-reject-note"><strong>退件原因：</strong>${escapeHtml(x.rejectReason)}</div>` : ''}<div class="v1-file-grid">${(x.files || []).map(file => `<a class="v1-file-link" href="${escapeHtml(file.url)}" target="_blank" rel="noopener">${escapeHtml(file.name)} <small>${formatBytes(file.size)}</small></a>`).join('') || '<span class="package-meta">尚無附件</span>'}</div>${reviewActions}</article>`;
-    }).join('') : '<div class="empty-state"><h3>查無作業回傳</h3><p>目前搜尋、區域與狀態條件沒有符合資料。</p></div>';
+    };
+    const groups = new Map();
+    items.forEach(item=>{
+      const key=item.materialSubmission?JSON.stringify([item.employeeId,item.lessonId]):'legacy-'+item.id;
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(item);
+    });
+    host.innerHTML=groups.size?[...groups.values()].map(group=>{
+      const first=group[0];
+      if(!first.materialSubmission)return renderItem(first);
+      const current=group.filter(x=>x.isCurrent!==false),history=group.filter(x=>x.isCurrent===false);
+      return '<section class="tracking-material-group"><div class="tracking-material-group-heading"><strong>'+escapeHtml(first.name||first.employeeId)+'｜'+escapeHtml(first.employeeId)+'｜'+escapeHtml(first.lessonTitle)+'</strong>'+trackingMaterialCountHtml(first.materialSummary)+'</div>'+
+        current.map(renderItem).join('')+
+        (history.length?'<details class="tracking-material-history"><summary>查看歷史版本（'+history.length+' 筆，不列入目前繳交份數）</summary>'+history.map(renderItem).join('')+'</details>':'')+'</section>';
+    }).join(''):'<div class="empty-state"><h3>查無作業回傳</h3><p>目前搜尋、區域與狀態條件沒有符合資料。</p></div>';
     host.querySelectorAll('[data-review-approve]').forEach(button => button.onclick = () => reviewSubmission(button.dataset.reviewApprove, 'approve', button, button.dataset.reviewFrom));
     host.querySelectorAll('[data-review-reject]').forEach(button => button.onclick = () => reviewSubmission(button.dataset.reviewReject, 'reject', button, button.dataset.reviewFrom));
   }
@@ -3123,7 +3174,8 @@
       state.adminSubmissionsLoadedAt = Date.now();
       state.overviewDirty = true;
       state.adminTrackingDetailInflight.clear();
-      renderAdminSubmissions();
+      if (isMaterial && state.features.materialTrackingV2) await loadAdminSubmissions(true);
+      else renderAdminSubmissions();
       showToast(data?.message || '審核完成');
       ensureAdminOverview(true).catch(() => {});
     } catch (error) {
@@ -3449,13 +3501,13 @@
         ensureAdminCatalog().catch(error => showToast(error.message || '課程管理資料載入失敗'));
       } else renderAdminManage();
     }
-    if (tab === 'submissions') loadAdminSubmissions();
+    if (tab === 'submissions') loadAdminSubmissions(!!state.features.materialTrackingV2);
     if (['people', 'courses'].includes(tab)) {
       if (!state.overviewDirty) {
         if (tab === 'courses') renderAdminCourses();
         else renderAdminPeople();
       }
-      if (refresh) ensureAdminOverview();
+      if (refresh) { if (state.features.materialTrackingV2) state.overviewDirty = true; ensureAdminOverview(); }
     }
     if (persist) saveViewState({ view: 'admin', adminTab: tab, scrollY: 0 });
   }

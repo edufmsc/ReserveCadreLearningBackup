@@ -2,7 +2,7 @@ const APP = Object.freeze({
   SPREADSHEET_ID: '1JRLlGxbxgy3VolwulN3dSfq_ETgn0HrKiOnLhyEYT10',
   TZ: 'Asia/Taipei',
   VERSION: 'V1.0',
-  BUILD: 'PDF-OJT-MATERIAL-V2-20261030',
+  BUILD: 'PDF-OJT-MATERIAL-TRACKING-V3-20261207',
   SESSION_TTL_SECONDS: 21600,
   SESSION_PROP_PREFIX: 'learning-session-v11-',
   STATIC_CACHE_SECONDS: 60,
@@ -51,7 +51,7 @@ const CACHE_JSON_SAFE_BYTES_ = 90000;
 const FAST_START_VERSION_ = 'V2';
 
 function featureFlags_() {
-  return { adminBasics: true, persistentSession: true, submissions: true, forceComplete: true, lessonApplicability: true, overdueContinue: true, flatSubmissionFolders: true, cleanFast: true, lazyDataV114: true, cacheServiceV2: true, batchUploadV114: true, contentFileUploadV116: true, packageDirectSubmissionV116: true, contentMoveV1: true, courseReuseV1: true, fastPathV1: true, loginRetryV1: true, splitReadV1: true, warmSnapshotV1: true, stabilityCoreV1: true, idleLogoutV1: true, progressFastWriteV1: true, loginReliabilityV2: true, employeeWarmCacheV1: true, authWarmV1: true, loginStatusV1: true, progressSnapshotV1: true, adminTrackingFastV1: true, areaManagerTrackingV1: true, fastStartV2: true, loginFastPathV3: true, trackingSubmissionStatusV1: true, trackingDetailFastV2: true, uxStabilityV1: true, videoCoverageV1: true, pdfDisplayModeV1: true, perMaterialSubmissionV1: true };
+  return { adminBasics: true, persistentSession: true, submissions: true, forceComplete: true, lessonApplicability: true, overdueContinue: true, flatSubmissionFolders: true, cleanFast: true, lazyDataV114: true, cacheServiceV2: true, batchUploadV114: true, contentFileUploadV116: true, packageDirectSubmissionV116: true, contentMoveV1: true, courseReuseV1: true, fastPathV1: true, loginRetryV1: true, splitReadV1: true, warmSnapshotV1: true, stabilityCoreV1: true, idleLogoutV1: true, progressFastWriteV1: true, loginReliabilityV2: true, employeeWarmCacheV1: true, authWarmV1: true, loginStatusV1: true, progressSnapshotV1: true, adminTrackingFastV1: true, areaManagerTrackingV1: true, fastStartV2: true, loginFastPathV3: true, trackingSubmissionStatusV1: true, trackingDetailFastV2: true, uxStabilityV1: true, videoCoverageV1: true, pdfDisplayModeV1: true, perMaterialSubmissionV1: true, materialTrackingV2: true };
 }
 
 function cacheJsonGet_(key) {
@@ -150,9 +150,9 @@ function bumpCatalogRevision_() {
 }
 function studentPackagesCacheKey_(employeeId) { return 'learning-v114-student-packages-' + catalogRevision_() + '-' + clean_(employeeId); }
 function studentHomeCacheKey_(employeeId) { return 'learning-v1-student-home-' + catalogRevision_() + '-' + clean_(employeeId); }
-function adminOverviewCacheKey_() { return 'learning-v114-admin-overview-' + catalogRevision_(); }
-function adminTrackingCacheKey_() { return 'learning-v1-admin-tracking-' + catalogRevision_(); }
-function adminTrackingDetailCacheKey_(employeeId, packageId) { return 'learning-v1-admin-tracking-detail-' + catalogRevision_() + '-' + clean_(employeeId) + '-' + clean_(packageId); }
+function adminOverviewCacheKey_() { return 'learning-v3-material-admin-overview-' + catalogRevision_(); }
+function adminTrackingCacheKey_() { return 'learning-v3-material-admin-tracking-' + catalogRevision_(); }
+function adminTrackingDetailCacheKey_(employeeId, packageId) { return 'learning-v3-material-admin-tracking-detail-' + catalogRevision_() + '-' + clean_(employeeId) + '-' + clean_(packageId); }
 function submissionSnapshotCacheKey_() { return 'learning-v1-submission-snapshot'; }
 function adminCatalogCacheKey_() { return 'learning-v114-admin-catalog-' + catalogRevision_(); }
 function invalidateStudentPackages_(employeeId) { try { const cache=CacheService.getScriptCache(); cache.remove(studentPackagesCacheKey_(employeeId)); cache.remove(studentHomeCacheKey_(employeeId)); } catch (e) {} }
@@ -528,7 +528,7 @@ function studentPackagesAction_(session) {
 function adminOverview_(session) {
   const cached = cacheJsonGet_(adminOverviewCacheKey_());
   if (cached && Array.isArray(cached.overview)) return { user: session, overview: scopeTrackingOverview_(session, cached.overview), cached: true };
-  const overview = adminOverviewData_(dataBundle_());
+  const overview = adminOverviewData_(trackingDataBundle_());
   cacheJsonPut_(adminOverviewCacheKey_(), { overview: overview }, ADMIN_OVERVIEW_CACHE_SECONDS_);
   return { user: session, overview: scopeTrackingOverview_(session, overview), cached: false };
 }
@@ -760,38 +760,105 @@ function latestSubmissionTrackingIndex_(sourceRows) {
   return out;
 }
 
+// Material tracking counts active materials, not files, historical rows or draft versions.
+function materialTrackingContext_(contents, sourceRows) {
+  const byLesson = new Map(), latest = new Map(), historyCounts = new Map();
+  (contents || []).forEach(c => {
+    if (clean_(c['啟用']) !== '是' || !clean_(c['內容ID'])) return;
+    const lessonId = clean_(c['子課程ID']);
+    if (!byLesson.has(lessonId)) byLesson.set(lessonId, []);
+    byLesson.get(lessonId).push(c);
+  });
+  byLesson.forEach(list => list.sort((a,b) => number_(a['排序']) - number_(b['排序'])));
+  (sourceRows || []).forEach((r, order) => {
+    const employeeId=clean_(r['工號']),lessonId=clean_(r['子課程ID']),contentId=clean_(r['教材ID']);
+    if(!employeeId||!lessonId||!contentId||!clean_(r['回傳ID']))return;
+    const key=JSON.stringify([employeeId,lessonId,contentId]);
+    const version=number_(r['版本']), rowOrder=number_(r._row)||order+1;
+    const previous=latest.get(key);
+    historyCounts.set(key,(historyCounts.get(key)||0)+1);
+    if(!previous||version>previous.version||(version===previous.version&&rowOrder>=previous.order))
+      latest.set(key,{row:r,version:version,order:rowOrder});
+  });
+  return {byLesson:byLesson,latest:latest,historyCounts:historyCounts};
+}
+function materialTrackingContextFromSheets_() {
+  return materialTrackingContext_(rows_(APP.SHEETS.CONTENT),materialRows_());
+}
+function countMaterialTracking_(employeeId, lessonId, context, includeDetails) {
+  const materials=context.byLesson.get(clean_(lessonId))||[];
+  const summary={total:materials.length,uploaded:0,submitted:0,passed:0,pending:0,rejected:0,draft:0,missing:0};
+  const items=[];
+  materials.forEach(c=>{
+    const contentId=clean_(c['內容ID']),key=JSON.stringify([clean_(employeeId),clean_(lessonId),contentId]);
+    const row=context.latest.get(key)?.row||null;
+    const files=row?parseSubmissionFiles_(row['檔案JSON']).filter(f=>f&&clean_(f.id)):[];
+    // An empty draft (for example, after removing its final attachment) is not uploaded.
+    let status=files.length?(clean_(row['狀態'])||'未送審'):'未上傳';
+    if(!['未上傳','未送審','待審核','已退件','已通過'].includes(status))status=files.length?'未送審':'未上傳';
+    if(files.length)summary.uploaded++;
+    if(status==='已通過'){summary.passed++;summary.submitted++;}
+    else if(status==='待審核'){summary.pending++;summary.submitted++;}
+    else if(status==='已退件'){summary.rejected++;summary.submitted++;}
+    else if(status==='未送審')summary.draft++;
+    else summary.missing++;
+    if(includeDetails){
+      const dto=materialDto_(row,true);
+      items.push({contentId:contentId,title:clean_(c['標題']),status:status,submissionId:row?clean_(row['回傳ID']):'',version:row?number_(row['版本']):0,
+        files:dto?dto.files.filter(f=>clean_(f.id)):[],fileCount:files.length,submittedAt:dto?dto.submittedAt:'',reviewedAt:dto?dto.reviewedAt:'',
+        rejectReason:dto?dto.rejectReason:'',historyCount:Math.max(0,(context.historyCounts.get(key)||0)-1)});
+    }
+  });
+  return {summary:summary,items:items};
+}
+function materialTrackingStatus_(summary) {
+  if(summary.total&&summary.passed===summary.total)return '已通過';
+  if(summary.rejected)return '已退件';
+  if(summary.pending)return '待審核';
+  if(summary.draft)return '未送審';
+  return '未上傳';
+}
 function trackingSubmissionStatus_(employeeId, lesson, submissionIndex) {
   const mode = clean_(lesson && lesson.submissionMode) || '不需要';
   if (mode === '不需要') return '';
-  if (clean_(lesson && lesson.submissionUnit) === '逐教材回傳') {
-    return materialSummaryStatus_(employeeId, lesson.id);
-  }
+  if (clean_(lesson && lesson.submissionUnit) === '逐教材回傳') return materialSummaryStatus_(employeeId, lesson.id);
   const row = submissionIndex && submissionIndex.get(clean_(employeeId) + '|' + clean_(lesson.id));
   return row ? (clean_(row['狀態']) || '未送審') : '未上傳';
 }
-
-function annotateTrackingSubmissions_(employeeId, pkg, submissionIndex) {
-  // Package-level warnings represent REQUIRED submissions only. Optional submissions
-  // are still shown in lesson detail, but an unfilled optional task must never make the
-  // course look incomplete or require follow-up.
-  const summary = { total: 0, requiredTotal: 0, missing: 0, draft: 0, pending: 0, rejected: 0, passed: 0, optional: 0 };
-  (pkg.lessons || []).forEach(lesson => {
-    const mode = clean_(lesson.submissionMode) || '不需要';
-    lesson.submissionMode = mode;
-    lesson.submissionRequired = mode === '必繳審核';
-    if (mode === '不需要') { lesson.submissionStatus = ''; return; }
-    const status = trackingSubmissionStatus_(employeeId, lesson, submissionIndex);
-    lesson.submissionStatus = status;
-    if (!lesson.submissionRequired) { summary.optional += 1; return; }
-    summary.total += 1;
-    summary.requiredTotal += 1;
-    if (status === '已通過') summary.passed += 1;
-    else if (status === '待審核') summary.pending += 1;
-    else if (status === '已退件') summary.rejected += 1;
-    else if (status === '未送審') summary.draft += 1;
-    else summary.missing += 1;
+function annotateTrackingSubmissions_(employeeId,pkg,submissionIndex,materialContext,includeDetails) {
+  const summary={total:0,requiredTotal:0,missing:0,draft:0,pending:0,rejected:0,passed:0,optional:0,uploaded:0,submitted:0,materialTotal:0};
+  (pkg.lessons||[]).forEach(lesson=>{
+    const mode=clean_(lesson.submissionMode)||'不需要';
+    lesson.submissionMode=mode;
+    lesson.submissionRequired=mode==='必繳審核';
+    if(mode==='不需要'){lesson.submissionStatus='';return;}
+    if(clean_(lesson.submissionUnit)==='逐教材回傳'){
+      const result=countMaterialTracking_(employeeId,lesson.id,materialContext||materialTrackingContextFromSheets_(),!!includeDetails), m=result.summary;
+      lesson.submissionStatus=materialTrackingStatus_(m);
+      lesson.materialSummary=m;
+      if(includeDetails)lesson.materialSubmissions=result.items;
+      if(!lesson.submissionRequired){summary.optional+=m.total;return;}
+      summary.total+=m.total;summary.requiredTotal+=m.total;summary.materialTotal+=m.total;
+      ['missing','draft','pending','rejected','passed','uploaded','submitted'].forEach(k=>summary[k]+=m[k]);
+      return;
+    }
+    const row=submissionIndex&&submissionIndex.get(clean_(employeeId)+'|'+clean_(lesson.id));
+    const status=row?(clean_(row['狀態'])||'未送審'):'未上傳';
+    lesson.submissionStatus=status;
+    if(includeDetails&&row){
+      const dto=submissionDto_(row,true);
+      lesson.submissionDetail=dto?{status:dto.status,files:dto.files,fileCount:dto.files.length,submittedAt:dto.submittedAt,rejectReason:dto.rejectReason}:null;
+    }
+    if(!lesson.submissionRequired){summary.optional++;return;}
+    summary.total++;summary.requiredTotal++;
+    if(row&&parseSubmissionFiles_(row['檔案JSON']).some(f=>f&&clean_(f.id)))summary.uploaded++;
+    if(status==='已通過'){summary.passed++;summary.submitted++;}
+    else if(status==='待審核'){summary.pending++;summary.submitted++;}
+    else if(status==='已退件'){summary.rejected++;summary.submitted++;}
+    else if(status==='未送審')summary.draft++;
+    else summary.missing++;
   });
-  pkg.submissionSummary = summary;
+  pkg.submissionSummary=summary;
   return pkg;
 }
 
@@ -799,12 +866,13 @@ function adminTrackingData_(data) {
   data = data || trackingDataBundle_();
   const index = learningReadIndex_(data);
   const submissionIndex = latestSubmissionTrackingIndex_(data.submissions || []);
+  const materialContext=materialTrackingContext_(data.contents||[],data.materialSubmissions||[]);
   return data.employees
     .filter(r => clean_(r['系統角色']) !== '教育中心' && clean_(r['帳號狀態']) === '啟用')
     .map(emp => {
       const employeeId = clean_(emp['工號']);
       const packages = studentHomeFromData_(employeeId, data, index).map(pkg => {
-        annotateTrackingSubmissions_(employeeId, pkg, submissionIndex);
+        annotateTrackingSubmissions_(employeeId, pkg, submissionIndex, materialContext, false);
         return {
           id: pkg.id, title: pkg.title, description: pkg.description, completionRule: pkg.completionRule,
           assignedAt: pkg.assignedAt, dueAt: pkg.dueAt, status: pkg.status, percent: pkg.percent,
@@ -885,10 +953,23 @@ function adminTrackingDetailFastPackage_(employeeId, packageId) {
     forcedNote: clean_(assignment['強制通過備註']),
     lessons: lessons
   };
-  annotateTrackingSubmissions_(employeeId, pkg, latestSubmissionTrackingIndex_(submissionRowsSnapshot_()));
+  annotateTrackingSubmissions_(employeeId, pkg, latestSubmissionTrackingIndex_(submissionRowsSnapshot_()), materialTrackingContextFromSheets_(), true);
   return pkg;
 }
 
+// Keep file access exclusive to education-center administrators. Area managers see
+// status/counts only; cache content must not bypass the existing area authorization.
+function trackingDetailForViewer_(pkg,session) {
+  if(session.roleKey==='admin')return pkg;
+  return Object.assign({},pkg,{lessons:(pkg.lessons||[]).map(lesson=>{
+    const safe=Object.assign({},lesson);
+    if(Array.isArray(safe.materialSubmissions))safe.materialSubmissions=safe.materialSubmissions.map(item=>{
+      const copy=Object.assign({},item);delete copy.files;delete copy.rejectReason;return copy;
+    });
+    if(safe.submissionDetail){safe.submissionDetail=Object.assign({},safe.submissionDetail);delete safe.submissionDetail.files;delete safe.submissionDetail.rejectReason;}
+    return safe;
+  })});
+}
 function adminTrackingDetail_(session, payload) {
   const startedAt = Date.now();
   const employeeId = clean_(payload.employeeId), packageId = clean_(payload.packageId);
@@ -899,11 +980,11 @@ function adminTrackingDetail_(session, payload) {
 
   const cacheKey = adminTrackingDetailCacheKey_(employeeId, packageId);
   const cached = cacheJsonGet_(cacheKey);
-  if (cached && cached.package) return { employeeId: employeeId, package: cached.package, cached: true, timing: { totalMs: Date.now() - startedAt, cacheHit: true } };
+  if (cached && cached.package) return { employeeId: employeeId, package: trackingDetailForViewer_(cached.package,session), cached: true, timing: { totalMs: Date.now() - startedAt, cacheHit: true } };
 
   const pkg = adminTrackingDetailFastPackage_(employeeId, packageId);
   cacheJsonPut_(cacheKey, { package: pkg }, ADMIN_TRACKING_DETAIL_CACHE_SECONDS_);
-  return { employeeId: employeeId, package: pkg, cached: false, timing: { totalMs: Date.now() - startedAt, cacheHit: false } };
+  return { employeeId: employeeId, package: trackingDetailForViewer_(pkg,session), cached: false, timing: { totalMs: Date.now() - startedAt, cacheHit: false } };
 }
 
 function studentPackages_(employeeId) {
@@ -1116,7 +1197,9 @@ function packageSummary_(lessons, completionRule) {
 }
 
 function adminOverviewData_(data) {
-  data = data || dataBundle_();
+  data = data || trackingDataBundle_();
+  const submissionIndex=latestSubmissionTrackingIndex_(data.submissions||[]);
+  const materialContext=materialTrackingContext_(data.contents||[],data.materialSubmissions||[]);
   const employees = data.employees.filter(r => clean_(r['系統角色']) !== '教育中心' && clean_(r['帳號狀態']) === '啟用');
   return employees.map(emp => {
     const employeeId = clean_(emp['工號']);
@@ -1126,7 +1209,7 @@ function adminOverviewData_(data) {
       area: clean_(emp['區域']),
       store: clean_(emp['店別']),
       role: clean_(emp['系統角色']),
-      packages: studentPackagesFromData_(employeeId, data)
+      packages: studentPackagesFromData_(employeeId, data).map(pkg=>annotateTrackingSubmissions_(employeeId,pkg,submissionIndex,materialContext,false))
     };
   });
 }
@@ -2175,6 +2258,10 @@ function upsertByKey_(sheetName, keyHeader, keyValue, data) {
   if (sheetName === APP.SHEETS.SUBMISSIONS) {
     invalidateSubmissionSnapshot_();
     invalidateAdminTrackingDetail_(clean_(next['工號']), clean_(next['母課程ID']));
+  } else if (sheetName === MATERIAL_SUBMISSION_SHEET_) {
+    // Upload, removal, draft creation and submit all change the administrator's counts.
+    invalidateAdminTrackingDetail_(clean_(next['工號']), clean_(next['母課程ID']));
+    invalidateAdminOverview_();
   }
   return next;
 }
@@ -2602,6 +2689,7 @@ function today_() { return Utilities.formatDate(new Date(), APP.TZ, 'yyyy/MM/dd'
 function trackingDataBundle_() {
   const data = dataBundle_();
   data.submissions = submissionRowsSnapshot_();
+  data.materialSubmissions = materialRows_();
   return data;
 }
 
@@ -2741,7 +2829,7 @@ function installPerMaterialSubmissionV1() {
   invalidateTable_(APP.SHEETS.LESSONS);
   return {ready:true, lessonColumn:'作業回傳單位', sheet:MATERIAL_SUBMISSION_SHEET_, employeeIdFormat:'TEXT'};
 }
-function materialRows_() { return rows_(MATERIAL_SUBMISSION_SHEET_); }
+function materialRows_() { return db_().getSheetByName(MATERIAL_SUBMISSION_SHEET_) ? rows_(MATERIAL_SUBMISSION_SHEET_) : []; }
 function materialHistory_(employeeId,lessonId,contentId) {
   // Some older records contain duplicate V1 drafts. Preserve every original row and attachment;
   // pick the latest appended row deterministically if two versions share the same number.
@@ -2848,7 +2936,15 @@ function adminMaterialSubmissionItem_(row) {
   return Object.assign(dto,{name:clean_(emp['姓名']),area:clean_(emp['區域']),store:clean_(emp['店別']),courseTitle:clean_(pkg['母課程名稱']),lessonTitle:clean_(lesson['子課程名稱']),contentTitle:clean_(content['標題'])||'(已移除教材)'});
 }
 function adminMaterialSubmissions_(session) {
-  return {items:materialRows_().map(adminMaterialSubmissionItem_).sort((a,b)=>String(b.submittedAt||'').localeCompare(String(a.submittedAt||'')))};
+  const rows=materialRows_(),context=materialTrackingContext_(rows_(APP.SHEETS.CONTENT),rows),groups=new Map();
+  const items=rows.filter(r=>clean_(r['回傳ID'])).map(row=>{
+    const dto=adminMaterialSubmissionItem_(row);
+    const key=JSON.stringify([dto.employeeId,dto.lessonId,dto.contentId]);
+    const groupKey=JSON.stringify([dto.employeeId,dto.lessonId]);
+    if(!groups.has(groupKey))groups.set(groupKey,countMaterialTracking_(dto.employeeId,dto.lessonId,context,false).summary);
+    return Object.assign(dto,{isCurrent:context.latest.get(key)?.row===row,materialSummary:groups.get(groupKey)});
+  }).sort((a,b)=>String(b.submittedAt||'').localeCompare(String(a.submittedAt||'')));
+  return {items:items};
 }
 function reviewMaterialSubmission_(session,payload) {
   const id=clean_(payload.id),decision=clean_(payload.decision),reason=clean_(payload.reason);
